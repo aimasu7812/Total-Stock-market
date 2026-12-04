@@ -26,7 +26,7 @@ JST = timezone(timedelta(hours=9))
 DEFAULT_DATA_DIR = Path("/tmp/nikkei225-dashboard-data") if os.environ.get("VERCEL") else Path("/Volumes/Crucial X9/AI/nikkei225-dashboard-data")
 DATA_DIR = Path(os.environ.get("NIKKEI225_DATA_DIR", DEFAULT_DATA_DIR))
 CACHE_PATH = DATA_DIR / "cache.json"
-BUNDLED_CACHE_PATH = Path("data/cache.json")
+BUNDLED_CACHE_PATH = Path(__file__).resolve().parent / "data" / "cache.json"
 AUTO_REFRESH_HOURS = float(os.environ.get("NIKKEI225_AUTO_REFRESH_HOURS", "12"))
 
 HEADERS = {
@@ -70,12 +70,12 @@ def _data_path(path: str, cache_key: str) -> str:
 
 def _data_files(cache_key: str) -> dict[str, str]:
     return {
-        "daily2": _data_path("/DAY/daily2.json", cache_key),
-        "daily2year": _data_path("/DAY/daily2year.json", cache_key),
-        "dailyweek2": _data_path("/DAY/dailyweek2.json", cache_key),
-        "s111": _data_path("/HS_DATA_DAY/S111.json", cache_key),
-        "s112": _data_path("/HS_DATA_DAY/S112.json", cache_key),
-        "s113": _data_path("/HS_DATA_DAY/S113.json", cache_key),
+        "daily2": _data_path("/data_DAY/daily2.json", cache_key),
+        "daily2year": _data_path("/data_DAY/daily2year.json", cache_key),
+        "dailyweek2": _data_path("/data_DAY/dailyweek2.json", cache_key),
+        "s111": _data_path("/json_DAY/S111.json", cache_key),
+        "s112": _data_path("/json_DAY/S112.json", cache_key),
+        "s113": _data_path("/json_DAY/S113.json", cache_key),
     }
 
 
@@ -291,7 +291,7 @@ def _moving_ratio(period: int):
 def fetch_all() -> dict[str, Any]:
     cache_key = _discover_data_cache_key(force=True)
     market_files = {
-        f"s{code}": _data_path(f"/HS_DATA_DAY/S{code}.json", cache_key)
+        f"s{code}": _data_path(f"/json_DAY/S{code}.json", cache_key)
         for code in MARKET_SERIES
     }
     sources = _fetch_sources({**_data_files(cache_key), **market_files})

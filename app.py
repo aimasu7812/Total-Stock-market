@@ -2203,8 +2203,10 @@ INDEX_HTML = r"""<!doctype html>
     $("refresh").onclick = async () => {
       $("status").textContent = "更新確認中...";
       const res = await fetch("/api/update", { method: "POST" });
-      const data = await res.json();
-      $("status").textContent = data.changed ? "新しいデータを取得しました" : "更新なし";
+      if (!res.ok) {
+        $("status").textContent = "更新状況を確認できませんでした。";
+        return;
+      }
       await loadData();
     };
     window.onresize = draw;

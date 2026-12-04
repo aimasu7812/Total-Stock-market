@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import gzip
 import hmac
 import io
 import json
@@ -17,7 +18,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app import INDEX_HTML  # noqa: E402
-from data_sources import JST, cache_age_hours, cache_is_stale, cache_max_date, load_cache, load_fresh_cache, refresh_cache  # noqa: E402
+from data_sources import BUNDLED_CACHE_PATH, JST, cache_age_hours, cache_max_date  # noqa: E402
 
 
 COOKIE_NAME = "nikkei_dashboard_auth"
@@ -33,10 +34,6 @@ def _secret() -> bytes:
 
 def _token() -> str:
     return hmac.new(str(_secret()).encode("utf-8"), b"nikkei225-dashboard", "sha256").hexdigest()
-
-
-def _cron_secret() -> str:
-    return os.environ.get("CRON_SECRET", "")
 
 
 def _login_html(message: str = "") -> bytes:
@@ -70,6 +67,17 @@ def _login_html(message: str = "") -> bytes:
 
 class handler(BaseHTTPRequestHandler):
     def _send(self, status: int, body: bytes, content_type: str, headers: dict[str, str] | None = None) -> None:
+        headers = dict(headers or {})
+        if len(body) > 4_000_000:
+            accepted = {item.split(";", 1)[0].strip().lower(): item.split(";", 1)[-1].replace(" ", "")
+                        for item in self.headers.get("Accept-Encoding", "").split(",")}
+            quality = accepted.get("gzip", "")
+            if not quality or quality in {"q=0", "q=0.0", "q=0.00", "q=0.000"}:
+                status, body, content_type = 406, b'{"error":"gzip is required for this response"}', "application/json"
+            else:
+                body = gzip.compress(body, compresslevel=3, mtime=0)
+                headers["Content-Encoding"] = "gzip"
+            headers["Vary"] = "Accept-Encoding"
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
@@ -100,29 +108,38 @@ class handler(BaseHTTPRequestHandler):
             self._send(401, _login_html(), "text/html; charset=utf-8")
         return False
 
-    def _cron_authenticated(self) -> bool:
-        secret = _cron_secret()
-        if not secret:
-            return False
-        return hmac.compare_digest(self.headers.get("Authorization", ""), f"Bearer {secret}")
+    def _published_cache(self) -> dict:
+        return json.loads(BUNDLED_CACHE_PATH.read_text(encoding="utf-8"))
 
-    def _send_update_result(self) -> None:
+    def _cache_status(self, cache: dict) -> dict:
+        age = cache_age_hours(cache)
+        return {
+            "now": datetime.now(JST).isoformat(timespec="seconds"),
+            "cache_fetched_at": cache.get("fetched_at"),
+            "cache_max_date": cache_max_date(cache),
+            "cache_age_hours": age,
+            "cache_stale": age is None or age >= 96,
+            "snapshot_fingerprint": cache.get("fingerprint"),
+            "publication": "scheduled",
+            "rows": len(cache.get("rows", [])),
+        }
+
+    def _send_cache_json(self, status_only=False) -> None:
         try:
-            payload = refresh_cache()
-            payload = {k: v for k, v in payload.items() if k != "data_dir"}
-            self._send(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
-        except Exception as exc:
-            self._send(500, json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+            cache = self._published_cache()
+            if status_only:
+                cache = self._cache_status(cache)
+            else:
+                cache.pop("data_dir", None)
+            self._send(200, json.dumps(cache, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+                       "application/json; charset=utf-8")
+        except (OSError, ValueError):
+            self._send(503, b'{"error":"published snapshot unavailable"}', "application/json; charset=utf-8")
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
         if path == "/login":
             self._send(200, _login_html(), "text/html; charset=utf-8")
-            return
-        if path == "/api/update":
-            if not self._cron_authenticated() and not self._require_auth():
-                return
-            self._send_update_result()
             return
         if not self._require_auth():
             return
@@ -130,28 +147,13 @@ class handler(BaseHTTPRequestHandler):
             self._send(200, INDEX_HTML.encode("utf-8"), "text/html; charset=utf-8")
             return
         if path == "/api/data":
-            try:
-                cache = load_fresh_cache()
-            except Exception as exc:
-                cache = load_cache() or {"rows": []}
-                cache = {**cache, "error": str(exc)}
-            cache = {k: v for k, v in cache.items() if k != "data_dir"}
-            self._send(200, json.dumps(cache, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+            self._send_cache_json()
             return
-        if path == "/api/status":
-            cache = load_cache()
-            body = {
-                "now": datetime.now(JST).isoformat(timespec="seconds"),
-                "cache_fetched_at": cache.get("fetched_at") if cache else None,
-                "cache_max_date": cache_max_date(cache),
-                "cache_age_hours": cache_age_hours(cache),
-                "cache_stale": cache_is_stale(cache),
-                "error": cache.get("error") if cache else None,
-            }
-            self._send(200, json.dumps(body, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+        if path in ("/api/status", "/api/update"):
+            self._send_cache_json(status_only=True)
             return
         if path == "/api/export.csv":
-            cache = load_cache() or {"rows": []}
+            cache = self._published_cache()
             output = io.StringIO()
             writer = csv.DictWriter(output, fieldnames=["date", "category", "series", "value"])
             writer.writeheader()
@@ -178,6 +180,6 @@ class handler(BaseHTTPRequestHandler):
         if not self._require_auth():
             return
         if path == "/api/update":
-            self._send_update_result()
+            self._send_cache_json(status_only=True)
             return
         self._send(404, b"not found", "text/plain; charset=utf-8")

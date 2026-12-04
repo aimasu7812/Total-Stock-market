@@ -31,7 +31,6 @@ Vercelでは常駐Pythonサーバーではなく、`api/app.py` のServerless Fu
 ```text
 DASHBOARD_PASSWORD=自分だけが知っているログイン用パスワード
 DASHBOARD_SECRET=長いランダム文字列
-CRON_SECRET=長いランダム文字列
 ```
 
 任意の環境変数:
@@ -46,13 +45,11 @@ Vercel設定手順:
 1. このフォルダをGitHubへ push します。
 2. Vercelで新規プロジェクトとしてImportします。
 3. Framework Presetは `Other` のままで構いません。
-4. Environment Variables に `DASHBOARD_PASSWORD`、`DASHBOARD_SECRET`、`CRON_SECRET` を設定します。
+4. Environment Variables に `DASHBOARD_PASSWORD`、`DASHBOARD_SECRET` を設定します。
 5. Deployします。
 6. 発行されたURLへアクセスし、設定したパスワードでログインします。
 
-`vercel.json` には毎週木曜日 18:30 JST（09:30 UTC）に `/api/update` を呼ぶ Cron Job を設定しています。Vercelは `CRON_SECRET` を `Authorization` ヘッダーとして送るため、この値を設定してからRedeployしてください。
-
-注意: VercelのServerless環境では保存領域が永続ではないため、初期表示は同梱の `data/cache.json` を使います。画面表示時にキャッシュが古い場合は自動で再取得し、画面の `更新チェック` やCronで取得した最新データは、その実行インスタンス上の一時領域に保存されます。nikkei225jp.com 側のデータURL末尾のキャッシュキーはページから自動検出します。通常ドメインが403を返す場合は `origin.nikkei225jp.com` に自動フォールバックします。より完全な永続化が必要な場合は、Vercel Blob/KVやGitHub Actionsで `data/cache.json` を更新する方式を追加してください。
+GitHub Actionsが平日18:37と21:47（JST）に市場データを取得し、系列と日付を検証します。変更がある場合は `data/cache.json` と検証用の `data/cache-status.json` を同じコミットで保存します。Git連携でVercelへ反映され、ダッシュボードはデプロイに含まれるスナップショットを読み込みます。取得や検査が失敗した場合は、公開中のスナップショットが引き継がれます。
 
 ## できること
 
@@ -106,11 +103,7 @@ OpenAI APIキーなどの外部APIキーは、このアプリ内にはありま�
 
 ローカルアプリ起動中は、毎週木曜日の18:00以降に一度だけ自動チェックします。
 
-Vercel本番では、`vercel.json` の Cron Job が毎週木曜日18:30 JST頃に `/api/update` を実行します。Cronを動かすには、VercelのEnvironment Variablesに `CRON_SECRET` を設定してRedeployしてください。
-
-また、`/api/data` はキャッシュの `fetched_at` が `NIKKEI225_AUTO_REFRESH_HOURS`（既定12時間）以上古い場合、自動で最新データを取得してから返します。Cronや手動更新が失敗していても、次回表示時に再取得を試みます。
-
-nikkei225jp.com のデータURL末尾に付くキャッシュキーは固定せず、`https://nikkei225jp.com/data/shutai.php` から現在値を自動検出します。通常ドメインが403やCloudflare応答を返した場合は、`https://origin.nikkei225jp.com/data/shutai.php` と同じJSONパスへ自動フォールバックします。取得に失敗した場合は、画面上部ステータスと `/api/status` にエラー内容とキャッシュ内の最新日付を表示します。緊急時だけ `NIKKEI225_DATA_CACHE_KEY` を Vercel の環境変数に設定すると手動上書きできます。
+Vercel本番の「更新チェック」は、現在デプロイされているスナップショットを確認します。取得処理を手動で起動する場合はGitHub Actionsの「Refresh Nikkei market data」の Run workflow を使用します。2つの定期枠は取得元の更新時刻のばらつきと再試行を考慮した設定で、同じデータは再公開されません。Vercelでデプロイが成功したあとに表示が切り替わります。
 
 投資主体別売買動向と信用評価損益率は週次データです。空売り比率、株価、為替、騰落レシオなどの日次データより最終日が数営業日遅れることがあります。
 
